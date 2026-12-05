@@ -54,6 +54,29 @@
 
 </div><!-- end feel-card -->
 
+<!-- ── Safety card: local STOP + volume ceiling ─────────────────────────── -->
+<div class="card" id="safety-card">
+  <div class="safety-row">
+    <button id="rider-stop-btn" class="rider-stop-btn"
+            onclick="_riderStopped ? riderResume() : riderStop()">&#9632;&nbsp; STOP</button>
+    <div class="safety-cap">
+      <label>Volume ceiling <span id="rider-cap-val">100%</span></label>
+      <input type="range" id="rider-cap-slider" min="0" max="100" value="100"
+             oninput="setRiderCap(this.value)">
+    </div>
+  </div>
+  <details class="safety-adv">
+    <summary>My ReStim volume axis</summary>
+    <div class="safety-adv-row">
+      <select id="rider-vol-axis" onchange="setRiderVolAxis(this.value)">
+        <option value="V0">V0 (ReDrive / ReStim default)</option>
+        <option value="L0">L0 (OSCgoesZAP-style config)</option>
+      </select>
+      <p>The ceiling scales only this axis. STOP always cuts output regardless.</p>
+    </div>
+  </details>
+</div>
+
 <!-- ── Watch-along card (appears when the driver is playing a video) ─────── -->
 <div class="card" id="watch-card" style="display:none">
   <h2>Watch along</h2>

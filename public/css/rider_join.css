@@ -297,3 +297,28 @@ code {
   .card { animation:none; opacity:1; transform:none; }
   .glow-top, #orb-wrap::after, #feel-orb { animation:none; }
 }
+
+/* ── Safety card: local STOP + volume ceiling ─────────────────────────────── */
+#safety-card.stopped { border-color:var(--err); }
+.safety-row { display:flex; align-items:center; gap:1rem; }
+.rider-stop-btn {
+  flex:0 0 auto; min-width:7.5rem; padding:.9rem 1.2rem;
+  font-family:var(--disp); font-size:1.05rem; font-weight:700; letter-spacing:.06em;
+  color:#fff; background:var(--err); border:none; border-radius:7px; cursor:pointer;
+  box-shadow:0 0 18px -4px var(--err); transition:filter .12s, transform .06s;
+}
+.rider-stop-btn:hover  { filter:brightness(1.1); }
+.rider-stop-btn:active { transform:translateY(1px); }
+#safety-card.stopped .rider-stop-btn { background:var(--ok); box-shadow:0 0 18px -4px var(--ok); }
+.safety-cap { flex:1 1 auto; display:flex; flex-direction:column; gap:.35rem; }
+.safety-cap label { font-family:var(--mono); font-size:.78rem; color:var(--fg-2); letter-spacing:.04em; }
+.safety-cap label span { color:var(--blue); font-weight:700; }
+.safety-cap input[type=range] { width:100%; accent-color:var(--blue); }
+.safety-adv { margin-top:.75rem; }
+.safety-adv summary { font-family:var(--mono); font-size:.78rem; color:var(--fg-2); cursor:pointer; }
+.safety-adv-row { margin-top:.5rem; display:flex; flex-direction:column; gap:.4rem; }
+.safety-adv-row select {
+  font-size:.82rem; background:var(--bg-3); color:var(--fg);
+  border:1px solid var(--line-2); border-radius:4px; padding:.3rem .6rem;
+}
+.safety-adv-row p { font-size:.76rem; color:var(--fg-3); line-height:1.4; }

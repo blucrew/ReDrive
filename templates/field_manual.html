@@ -153,7 +153,8 @@
       <li><a href="#poppers"><span class="n">12</span>Poppers</a></li>
       <li><a href="#ez"><span class="n">13</span>EZ-DRIVE</a></li>
       <li><a href="#bridge"><span class="n">14</span>Headless bridge</a></li>
-      <li><a href="#safety"><span class="n">15</span>Safety</a></li>
+      <li><a href="#mirror"><span class="n">15</span>Live mirror</a></li>
+      <li><a href="#safety"><span class="n">16</span>Safety</a></li>
     </ol>
   </nav>
 
@@ -356,8 +357,20 @@
     <p>It&rsquo;s a pure signal bridge &mdash; you lose the rider UI (feel orb, watch-along), but the stim is identical.</p>
   </section>
 
+  <section id="mirror">
+    <h2><span class="n">15</span> Live mirror</h2>
+    <p>Normally the driver shapes the signal in the browser. <b>Live mirror</b> flips that: a driver can share a T-code stream they&rsquo;re producing &mdash; or feeling &mdash; locally (VRChat &rarr; OSCgoesZAP, FunnerGen, a funscript player, anything that talks to ReStim) so every rider feels the <em>same</em> signal in real time.</p>
+    <ul>
+      <li>Create a room &mdash; the driver page URL holds your <code>CODE</code> and <code>key</code>.</li>
+      <li>Download <a href="/public/redrive_mirror.py" download="redrive_mirror.py"><code>redrive_mirror.py</code></a> and <code>pip install websockets</code>.</li>
+      <li>Run <code>python redrive_mirror.py CODE --key KEY</code>. It serves a local proxy on <code>ws://localhost:12345/tcode</code>.</li>
+      <li>Point your producer&rsquo;s ReStim/T-code address at that proxy (e.g. OSCgoesZAP&rsquo;s <code>RESTIM_URL</code>). The proxy tees every frame to <b>both</b> your own ReStim and the room.</li>
+    </ul>
+    <p>While a mirror is connected, the room&rsquo;s own engine (patterns, touch, controls) is suppressed &mdash; the external stream is the single source of truth. The server validates and clamps every frame, and <b>STOP</b> on the driver page is an instant hard kill for every rider. Riders also keep their own <b>STOP</b> and volume ceiling on the join page.</p>
+  </section>
+
   <section id="safety">
-    <h2><span class="n">15</span> Safety</h2>
+    <h2><span class="n">16</span> Safety</h2>
     <div class="warn"><b>Early alpha &mdash; experimental.</b> Expect rough edges and dropouts. Keep a hand on your <b>ReStim power dial at all times</b>: the driver shapes the pattern, but <em>you</em> own your maximum intensity. Never place electrodes across the chest or above the waist. Stop if anything feels wrong.</div>
     <p>If a session drops, it&rsquo;s almost always a server restart (rooms are in-memory) or a network hiccup &mdash; reconnect with the same link. If you feel a signal that isn&rsquo;t from ReDrive, check ReStim&rsquo;s media source is set to <b>Internal</b>.</p>
   </section>
