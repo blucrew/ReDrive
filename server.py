@@ -15,6 +15,7 @@ import asyncio
 import json
 import queue
 import random
+import re
 import secrets
 import time
 import uuid
@@ -23,6 +24,38 @@ from pathlib import Path
 from typing import Optional
 
 from engine import DriveEngine, DriveConfig, PRESETS
+
+# ── Live-mirror ingress validation ───────────────────────────────────────────
+# An external producer (redrive_mirror.py) may push raw T-code into a room. We
+# never relay it to riders' bodies unvalidated: only whitelisted axes survive,
+# values are clamped to 0000-9999 and intervals to a sane bound.
+_TOKEN_RE = re.compile(r"^([A-Za-z]\d)(\d{1,4})(?:I(\d{1,5}))?$")
+_MIRROR_AXES = frozenset({"V0", "L0", "L1", "L2", "e1", "e2", "e3", "e4"})
+_MIRROR_MAX_INTERVAL = 2000  # ms
+
+
+def _sanitize_tcode(raw: str) -> Optional[str]:
+    """Validate/clamp an external T-code frame before relaying to riders.
+
+    Keeps only whitelisted axes, clamps each value to 0000-9999 and the optional
+    interval to [0, _MIRROR_MAX_INTERVAL] ms, and drops malformed/unknown tokens.
+    Returns the rejoined frame, or None if nothing valid remained.
+    """
+    out = []
+    for tok in raw.split():
+        m = _TOKEN_RE.match(tok)
+        if not m:
+            continue
+        axis, val, interval = m.group(1), m.group(2), m.group(3)
+        if axis not in _MIRROR_AXES:
+            continue
+        v = max(0, min(9999, int(val)))
+        piece = f"{axis}{v:04d}"
+        if interval is not None:
+            iv = max(0, min(_MIRROR_MAX_INTERVAL, int(interval)))
+            piece += f"I{iv}"
+        out.append(piece)
+    return " ".join(out) if out else None
 
 import aiohttp
 import jinja2
@@ -99,6 +132,11 @@ class Room:
         # (oldest frames dropped under sustained pressure).
         self._cmd_q: deque = deque(maxlen=8)
         self._broadcast_pending = None
+        # Live mirror: authenticated external T-code ingress(es). While one is
+        # connected (and not muted by STOP) the engine's own broadcast is
+        # suppressed and the external stream is the single source for riders.
+        self.mirror_wss: set[web.WebSocketResponse] = set()
+        self.mirror_muted: bool = False
         if not waiting:
             if local_restim:
                 cfg = DriveConfig.load()
@@ -114,6 +152,10 @@ class Room:
             self.engine  = None
 
     def _hook(self, cmd: str):
+        # While a live mirror ingress owns the signal, suppress engine output so
+        # the external stream is the single source of truth for riders.
+        if self.mirror_active:
+            return
         # Back-pressure: frames queue in a small bounded deque (oldest dropped
         # under sustained pressure) and a single drain task sends them in order.
         # A plain drop-if-busy check here silently killed alpha output: the
@@ -150,6 +192,34 @@ class Room:
             except Exception:
                 dead.add(ws)
         self.rider_wss -= dead
+
+    @property
+    def mirror_active(self) -> bool:
+        """True when an external T-code ingress owns the signal (STOP clears it
+        by setting mirror_muted; a fresh ingress re-arms)."""
+        return bool(self.mirror_wss) and not self.mirror_muted
+
+    def enqueue_broadcast(self, cmd: str):
+        """Queue a frame for the rider fan-out from within the event loop (used
+        by the mirror ingress). Shares the bounded deque + single drain task with
+        the engine hook so ordering and back-pressure are identical. Safe here
+        because the engine hook is suppressed whenever a mirror is active."""
+        self._cmd_q.append(cmd)
+        if self._broadcast_pending is not None:
+            try:
+                if not self._broadcast_pending.done():
+                    return
+            except Exception:
+                pass
+        self._broadcast_pending = asyncio.ensure_future(self._drain_broadcasts())
+
+    def _stop_frame(self) -> str:
+        """Canonical all-off T-code frame (volume 0, beta parked, alpha centred)
+        — mirrors engine.py's stop frame."""
+        cfg = self.engine._cfg if self.engine is not None else DriveConfig()
+        return (f"{cfg.axis_beta}{cfg.beta_off:04d}I0 "
+                f"{cfg.axis_volume}0000I0 "
+                f"{cfg.axis_alpha}4999I0")
 
     def _pick_anatomy(self, idx: int) -> str:
         """Pick an anatomy for a new rider based on their index."""
@@ -615,8 +685,84 @@ async def handle_driver_ws(req):
     return ws
 
 
+async def handle_tcode_ingress(req):
+    """Driver-key-gated ingress for an external T-code stream (redrive_mirror.py).
+
+    While connected, the room's engine output is suppressed (see Room._hook) and
+    these frames become the single source fanned out to riders. Every frame is
+    validated/clamped (_sanitize_tcode) and rate-limited before relay.
+    """
+    code = req.match_info["code"]
+    room = _rooms.get(code)
+    if room is None:
+        raise web.HTTPNotFound(text="Room not found or expired")
+    # Same guard as the driver WS: only the room owner may inject signal.
+    if not _check_driver_key(req, room):
+        ws = web.WebSocketResponse(max_msg_size=65536)
+        await ws.prepare(req)
+        await ws.close(code=4403, message=b"Invalid driver key")
+        return ws
+
+    ws = web.WebSocketResponse(heartbeat=30, max_msg_size=65536)
+    await ws.prepare(req)
+    room.mirror_wss.add(ws)
+    room.mirror_muted = False          # a fresh ingress re-arms after a STOP
+    room.touch_driver()
+
+    # Token-bucket rate limit: ~40 frames/s, burst 40. ReDrive/OSCgoesZAP run
+    # 10-20 Hz, so this is generous headroom while bounding a runaway producer.
+    rate, burst = 40.0, 40.0
+    tokens = burst
+    last = time.monotonic()
+
+    try:
+        async for msg in ws:
+            if msg.type == aiohttp.WSMsgType.TEXT:
+                data = msg.data
+                # Control frames arrive as JSON; T-code frames never start '{'.
+                if data[:1] == "{":
+                    try:
+                        if json.loads(data).get("type") == "ping":
+                            await ws.send_str('{"type":"pong"}')
+                    except Exception:
+                        pass
+                    continue
+                now = time.monotonic()
+                tokens = min(burst, tokens + (now - last) * rate)
+                last = now
+                if tokens < 1.0:
+                    continue                       # over rate — drop frame
+                tokens -= 1.0
+                room.touch_driver()
+                if room.mirror_muted:
+                    continue                       # STOP in effect — stay silent
+                clean = _sanitize_tcode(data)
+                if clean:
+                    room.enqueue_broadcast(clean)
+            elif msg.type == aiohttp.WSMsgType.PONG:
+                room.touch_driver()
+            elif msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE):
+                break
+    finally:
+        room.mirror_wss.discard(ws)
+        if not room.mirror_wss:
+            # No ingress left — silence riders; the engine resumes on its next
+            # tick now that mirror_active is false.
+            await room._broadcast(room._stop_frame())
+
+    return ws
+
+
 async def _process_driver_command(room, cmd: dict):
     """Process a command dict from either WS or HTTP, applying it to the room/engine."""
+    if cmd.get("stop"):
+        # Hard kill for live-mirror rooms: mute the external ingress and force an
+        # immediate all-off frame, even if the producer keeps streaming. A fresh
+        # ingress connection re-arms (clears the mute). Falls through so the
+        # engine still stops its own loops.
+        if room.mirror_wss:
+            room.mirror_muted = True
+            await room._broadcast(room._stop_frame())
     if "set_driver_name" in cmd:
         room.driver_name = str(cmd["set_driver_name"])[:30]
         await room._broadcast_participants()
@@ -1183,6 +1329,7 @@ def build_app(local_room: Optional["Room"] = None) -> web.Application:
     app.router.add_post("/room/{code}/bottle",                 handle_room_bottle)
     app.router.add_get("/room/{code}/rider-ws",                handle_rider_ws)
     app.router.add_get("/room/{code}/driver-ws",               handle_driver_ws)
+    app.router.add_get("/room/{code}/tcode-in",                handle_tcode_ingress)
     app.router.add_post("/room/{code}/ping",                   handle_driver_ping)
     app.router.add_post("/room/{code}/privacy",                handle_room_privacy)
     # Anatomy upload

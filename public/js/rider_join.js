@@ -77,6 +77,18 @@ let _bridgeOn        = true;
 let _restimUrl       = 'ws://localhost:12346/tcode';
 let _driverConnected = false;
 
+// ── Rider safety: local STOP + volume ceiling ────────────────────────────────
+// Independent of the driver — cuts or caps whatever the room sends before it
+// reaches local ReStim. STOP is axis-agnostic (zeroes the common volume axes);
+// the ceiling scales only the rider's declared volume axis so position axes
+// are never distorted.
+let _riderStopped = false;
+let _riderCap = (() => {
+  const v = parseInt(localStorage.getItem('reDriveRiderCap') || '100', 10);
+  return isNaN(v) ? 1 : Math.max(0, Math.min(100, v)) / 100;
+})();
+let _riderVolAxis = localStorage.getItem('reDriveRiderVolAxis') || 'V0';
+
 // ── Server WebSocket ────────────────────────────────────────────────────────
 function connectServer() {
   if (_serverWs) { try { _serverWs.close(); } catch(_) {} }
@@ -134,9 +146,65 @@ function connectRestim() {
 }
 
 function forwardTcode(cmd) {
+  if (_riderStopped) return;                       // local hard-stop — nothing passes
+  if (!(_restimWs && _restimWs.readyState === WebSocket.OPEN)) return;
+  _restimWs.send(_riderCap < 1 ? _applyCap(cmd) : cmd);
+}
+
+// Scale only the configured volume axis; leave position axes (beta/alpha) alone.
+function _applyCap(cmd) {
+  return cmd.split(' ').map(tok => {
+    const m = tok.match(/^([A-Za-z]\d)(\d{1,4})(I\d{1,5})?$/);
+    if (!m || m[1] !== _riderVolAxis) return tok;
+    const v = Math.round(Math.min(9999, parseInt(m[2], 10)) * _riderCap);
+    return m[1] + String(v).padStart(4, '0') + (m[3] || '');
+  }).join(' ');
+}
+
+// ── Rider safety controls (called from inline handlers in rider_join.html) ────
+function riderStop() {
+  _riderStopped = true;
+  // Axis-agnostic kill — zero both common volume axes immediately.
   if (_restimWs && _restimWs.readyState === WebSocket.OPEN) {
-    _restimWs.send(cmd);
+    try { _restimWs.send('V00000I0 L00000I0'); } catch(_) {}
   }
+  _applyStopUI();
+}
+
+function riderResume() {
+  _riderStopped = false;
+  _applyStopUI();
+}
+
+function setRiderCap(pct) {
+  const p = Math.max(0, Math.min(100, parseInt(pct, 10) || 0));
+  _riderCap = p / 100;
+  localStorage.setItem('reDriveRiderCap', String(p));
+  const el = document.getElementById('rider-cap-val');
+  if (el) el.textContent = p + '%';
+}
+
+function setRiderVolAxis(ax) {
+  _riderVolAxis = ax;
+  localStorage.setItem('reDriveRiderVolAxis', ax);
+}
+
+function _applyStopUI() {
+  const btn = document.getElementById('rider-stop-btn');
+  const card = document.getElementById('safety-card');
+  if (btn) btn.textContent = _riderStopped ? '▶  Resume' : '■  STOP';
+  if (card) card.classList.toggle('stopped', _riderStopped);
+}
+
+function _initRiderSafety() {
+  const slider = document.getElementById('rider-cap-slider');
+  const val    = document.getElementById('rider-cap-val');
+  const axSel  = document.getElementById('rider-vol-axis');
+  const pct    = Math.round(_riderCap * 100);
+  if (slider) slider.value = pct;
+  if (val)    val.textContent = pct + '%';
+  if (axSel)  axSel.value = _riderVolAxis;
+  _applyStopUI();
 }
 
 // ── Server message handler ──────────────────────────────────────────────────
@@ -412,4 +480,5 @@ document.addEventListener('visibilitychange', () => {
 
 // ── Init ────────────────────────────────────────────────────────────────────
 _refreshAvatarThumb();   // restore saved avatar thumbnail on page load
+_initRiderSafety();      // restore saved volume ceiling / stop state
 reconnect();
